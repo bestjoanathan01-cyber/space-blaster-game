@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#070821">
+<title>SPACE BLASTER</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #05051b; color: white;
+    font-family: Arial, sans-serif; text-align: center;
+    overflow: hidden; touch-action: manipulation;
+  }
+  h1 { margin: 10px 0 5px; color: #00d9ff; font-size: 25px; }
+  .stats { display:flex; gap:7px; padding:8px; justify-content:space-around; }
+  .stat { flex:1; background:#151d3a; border:1px solid #303e69;
+    border-radius:10px; padding:8px 4px; font-size:13px; }
+  .stat b { display:block; font-size:18px; margin-top:3px; }
+  canvas { display:block; width:100%; height: min(67vh, 540px);
+    background:#070821; touch-action:none; }
+  .game { position:relative; width:100%; border-top:1px solid #354477;
+    border-bottom:1px solid #354477; }
+  .controls { display:flex; justify-content:center; gap:9px; padding:9px; }
+  button { border:0; border-radius:12px; padding:12px 18px;
+    font-size:16px; font-weight:bold; }
+  #fire { background:#00c8ff; color:#001020; flex:1; }
+  #pause, #restart { background:#202d50; color:white; border:1px solid #42547e; }
+  #overlay { position:absolute; inset:0; display:flex; align-items:center;
+    justify-content:center; background:#05051bdf; padding:20px; }
+  #panel { max-width:300px; }
+  #start { background:#00c8ff; color:#001020; width:100%; }
+  #message { color:#a8c9ff; font-size:13px; min-height:20px; padding:0 10px 8px; }
+  .hint { color:#9da6ca; font-size:12px; margin:4px 8px 10px; }
+</style>
+</head>
+<body>
+<h1>🚀 SPACE BLASTER</h1>
+<div class="stats">
+  <div class="stat">SCORE<b id="score">0</b></div>
+  <div class="stat">LEVEL<b id="level">1</b></div>
+  <div class="stat">LIVES<b id="lives">❤️❤️❤️</b></div>
+</div>
+<div class="game">
+  <canvas id="game"></canvas>
+  <div id="overlay">
+    <div id="panel">
+      <div style="font-size:52px">🚀</div>
+      <h2 id="overlayTitle">SPACE BLASTER</h2>
+      <p id="overlayText">Steer your spaceship, collect points and avoid the falling space rocks!</p>
+      <button id="start">START GAME</button>
+    </div>
+  </div>
+</div>
+<div class="controls">
+  <button id="fire">✨ FIRE</button>
+  <button id="pause">Ⅱ PAUSE</button>
+  <button id="restart">↻</button>
+</div>
+<p class="hint">Drag on the game screen to steer. Tap FIRE to launch energy shots. Avoid meteors!</p>
+<div id="message">Ready for launch, pilot?</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const $ = id => document.getElementById(id);
+  let W = 0, H = 440, dpr = 1;
+  let score = 0, level = 1, lives = 3;
+  let running = false, paused = false, ended = false;
+  let lastTime = 0, raf = 0, enemyClock = 0, rockClock = 0;
+  let fireClock = 0, invulnerable = 0;
+  let ship, shots = [], aliens = [], meteors = [], stars = [], particles = [];
+
+  const rand = (min, max) => min + Math.random() * (max - min);
+  const distance = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = rect.width;
+    H = rect.height;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (ship) {
+      ship.x = Math.max(20, Math.min(W-20, ship.x));
+      ship.y = H - 55;
+    }
+    stars = Array.from({length:65}, () => ({
+      x:rand(0,W), y:rand(0,H), speed:rand(25,95), size:rand(1,2)
+    }));
+  }
+
+  function updateStats() {
+    $("score").textContent = score;
+    $("level").textContent = level;
+    $("lives").textContent = "❤️".repeat(lives) + "🖤".repeat(3-lives);
+  }
+
+  function reset() {
+    score = 0; level = 1; lives = 3;
+    shots = []; aliens = []; meteors = []; particles = [];
+    enemyClock = 0; rockClock = 0; fireClock = 0; invulnerable = 0;
+    ship = {x:W/2, y:H-55};
+    updateStats();
+  }
+
+  function showOverlay(title, text, buttonText) {
+    $("overlayTitle").textContent = title;
+    $("overlayText").textContent = text;
+    $("start").textContent = buttonText;
+    $("overlay").style.display = "flex";
+  }
+
+  function startGame() {
+    cancelAnimationFrame(raf);
+    resize();
+    reset();
+    running = true; paused = false; ended = false;
+    $("pause").textContent = "Ⅱ PAUSE";
+    $("overlay").style.display = "none";
+    $("message").textContent = "Drag to steer. Auto-fire is ON!";
+    lastTime = performance.now();
+    raf = requestAnimationFrame(loop);
+  }
+
+  function fire() {
+    if (!running || paused || ended) return;
+    shots.push({x:ship.x, y:ship.y-20, speed:470});
+  }
+
+  function spawnAlien() {
+    aliens.push({x:rand(22,W-22), y:-25, speed:rand(65,105)+level*13,
+      phase:rand(0,Math.PI*2)});
+  }
+
+  function spawnMeteor() {
+    meteors.push({x:rand(20,W-20), y:-25, radius:rand(13,21),
+      speed:rand(85,125)+level*17, angle:rand(0,6), spin:rand(-.04,.04)});
+  }
+
+  function burst(x,y,color) {
+    for (let i=0;i<10;i++) particles.push({
+      x,y,vx:rand(-100,100),vy:rand(-100,100),life:rand(.25,.55),color
+    });
+  }
+
+  function loseLife() {
+    if (invulnerable > 0 || !running) return;
+    lives--;
+    invulnerable = 1.5;
+    burst(ship.x,ship.y,"#ffb45c");
+    updateStats();
+    if (lives <= 0) {
+      running = false; ended = true;
+      showOverlay("GAME OVER", `Final score: ${score}. You reached level ${level}.`, "PLAY AGAIN");
+      $("message").textContent = "Good try, pilot. Ready for another flight?";
+    }
+  }
+
+  function drawShip() {
+    if (invulnerable > 0 && Math.floor(invulnerable*9)%2===0) return;
+    ctx.font = "36px Arial";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("🚀", ship.x, ship.y);
+  }
+
+  function loop(now) {
+    if (!running || paused) return;
+    const dt = Math.min((now-lastTime)/1000 || 0, .035);
+    lastTime = now;
+
+    ctx.clearRect(0,0,W,H);
+    ctx.fillStyle = "#070821";
+    ctx.fillRect(0,0,W,H);
+
+    for (const star of stars) {
+      star.y += star.speed*dt;
+      if (star.y > H) { star.y = 0; star.x = rand(0,W); }
+      ctx.fillStyle = "#dce7ff";
+      ctx.fillRect(star.x,star.y,star.size,star.size);
+    }
+
+    enemyClock += dt;
+    rockClock += dt;
+    fireClock += dt;
+    if (enemyClock >= Math.max(.45,1.35-level*.09)) {
+      spawnAlien(); enemyClock = 0;
+    }
+    if (rockClock >= Math.max(.55,1.7-level*.11)) {
+      spawnMeteor(); rockClock = 0;
+    }
+    if (fireClock >= .24) { fire(); fireClock = 0; }
+
+    for (const s of shots) s.y -= s.speed*dt;
+    shots = shots.filter(s => s.y > -15);
+
+    for (const a of aliens) {
+      a.y += a.speed*dt;
+      a.x += Math.sin(a.y*.025+a.phase)*25*dt;
+    }
+    for (let i=aliens.length-1;i>=0;i--) {
+      const a=aliens[i];
+      let destroyed=false;
+      for (let j=shots.length-1;j>=0;j--) {
+        if (distance(a,shots[j]) < 23) {
+          shots.splice(j,1); aliens.splice(i,1);
+          score += 10; burst(a.x,a.y,"#75faff"); destroyed=true; break;
+        }
+      }
+      if (destroyed) continue;
+      if (distance(a,ship)<29) { aliens.splice(i,1); loseLife(); continue; }
+      if (a.y>H+30) aliens.splice(i,1);
+    }
+
+    for (let i=meteors.length-1;i>=0;i--) {
+      const m=meteors[i];
+      m.y += m.speed*dt; m.angle += m.spin;
+      if (distance(m,ship)<m.radius+17) {
+        meteors.splice(i,1); loseLife(); continue;
+      }
+      if (m.y>H+30) meteors.splice(i,1);
+    }
+
+    for (const s of shots) {
+      ctx.fillStyle="#53efff"; ctx.shadowBlur=10; ctx.shadowColor="#00dfff";
+      ctx.fillRect(s.x-2,s.y,4,13);
+    }
+    ctx.shadowBlur=0;
+
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    for (const a of aliens) {
+      ctx.font="29px Arial"; ctx.fillText("👾",a.x,a.y);
+    }
+    for (const m of meteors) {
+      ctx.save(); ctx.translate(m.x,m.y); ctx.rotate(m.angle);
+      ctx.font=(m.radius*2.1)+"px Arial"; ctx.fillText("☄️",0,0); ctx.restore();
+    }
+
+    for (const p of particles) {
+      p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt;
+      ctx.globalAlpha=Math.max(0,p.life/.55);
+      ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,4,4);
+    }
+    ctx.globalAlpha=1;
+    particles=particles.filter(p=>p.life>0);
+
+    invulnerable=Math.max(0,invulnerable-dt);
+    drawShip();
+
+    const nextLevel=1+Math.floor(score/100);
+    if (nextLevel>level) {
+      level=nextLevel;
+      $("message").textContent=`🌟 LEVEL ${level}! The space challenge is getting faster!`;
+    }
+    updateStats();
+    if (running) raf=requestAnimationFrame(loop);
+  }
+
+  function moveShip(e) {
+    if (!running || paused) return;
+    const rect=canvas.getBoundingClientRect();
+    ship.x=Math.max(20,Math.min(W-20,e.clientX-rect.left));
+  }
+  let dragging=false;
+  canvas.addEventListener("pointerdown",e=>{
+    dragging=true;
+    if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+    moveShip(e);
+  });
+  canvas.addEventListener("pointermove",e=>{if(dragging)moveShip(e);});
+  canvas.addEventListener("pointerup",()=>dragging=false);
+  canvas.addEventListener("pointercancel",()=>dragging=false);
+
+  $("start").addEventListener("click",startGame);
+  $("fire").addEventListener("click",fire);
+  $("restart").addEventListener("click",startGame);
+  $("pause").addEventListener("click",()=>{
+    if (!running && !paused) return;
+    paused=!paused;
+    if (paused) {
+      cancelAnimationFrame(raf);
+      $("pause").textContent="▶ RESUME";
+      $("message").textContent="Game paused.";
+    } else {
+      $("pause").textContent="Ⅱ PAUSE";
+      $("message").textContent="Back to space!";
+      lastTime=performance.now();
+      raf=requestAnimationFrame(loop);
+    }
+  });
+
+  window.addEventListener("resize",resize);
+  resize();
+})();
+</script>
+</body>
+</html>
